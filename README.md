@@ -1,31 +1,108 @@
-# חיזוי דירוג ספרים באמצעות רגרסיה ליניארית (Project 3)
+import kagglehub
+import numpy as np
+import os
+import pandas as pd
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+import streamlit as st
 
-פרויקט זה מיישם מודל **רגרסיה ליניארית במספר מאפיינים ($D = 3$)** לחיזוי הדירוג הממוצע של ספר (`average_rating`), כולל השוואה למודל Baseline וממשק משתמש ב-Streamlit.
+st.set_page_config(
+    page_title="חיזוי דירוג ספרים | רגרסיה ליניארית",
+    page_icon="📚",
+    layout="centered",
+)
 
-## מה המודל חוזה ובאילו נתונים הוא משתמש?
-* **מטרת החיזוי ($y$):** הדירוג הממוצע של הספר (`average_rating`).
-* **הדאטהסט:** Book Recommendation / Goodreads dataset מ-Kaggle (`books.csv`).
-* **המאפיינים שנבחרו ($X$):**
-  1. `num_pages` – מספר עמודים בספר
-  2. `text_reviews_count` – מספר דירוגים הכוללים ביקורת טקסטואלית
-  3. `ratings_count` – מספר הדירוגים הכולל
 
-## שלבי העבודה במחברת
-1. **טעינת דאטה:** הורדת הקובץ מ-Kaggle, ניקוי שורות פגומות וטעינה לטבלה.
-2. **חלוקה ל-$X$ ו-$y$:** בחירת 3 המאפיינים, ניקוי ערכים חסרים ופיצול לסט אימון (80% – 8,898 ספרים) ולסט בדיקה (20% – 2,225 ספרים).
-3. **בחירת ארכיטקטורה:** רגרסיה ליניארית רב-ממדית ($\hat{y} = Xw + b$) והגדרת מודל Baseline שחוזה את ממוצע הדירוגים בסט האימון.
-4. **הגדרת Loss:** שימוש במדד **MSE (Mean Squared Error)** להערכת שגיאת החיזוי.
-5. **אימון:** נרמול המאפיינים באמצעות `StandardScaler` ואימון המודל על סט האימון.
-6. **בדיקת תוצאות:** הערכת ביצועי המודל על סט הבדיקה (`Test MSE`) והשוואה מול ה-Baseline.
-7. **יישום:** שמירת המודל המאומן ובניית ממשק אינטראקטיבי ב-Streamlit להזנת ערכים וקבלת חיזוי.
+@st.cache_resource
+def load_and_train_model():
+  # 1. טעינת דאטה
+  path = kagglehub.dataset_download(
+      "imtkaggleteam/book-recommendation-good-book-api"
+  )
+  csv_files = [f for f in os.listdir(path) if f.endswith(".csv")]
+  df = pd.read_csv(os.path.join(path, csv_files[0]), on_bad_lines="skip")
+  df.columns = df.columns.str.strip()
 
-## מבנה הריפוזיטורי
-* `*.ipynb` – מחברת Google Colab המלאה הכוללת הסברים, קוד ופלטים.
-* `app.py` – ממשק משתמש ב-Streamlit להזנת נתוני ספר וחיזוי הדירוג.
-* `requirements.txt` – רשימת הספריות הנדרשות להרצת הפרויקט.
+  # 2. חלוקה ל-X ו-y
+  feature_cols = ["num_pages", "text_reviews_count", "ratings_count"]
+  target_col = "average_rating"
 
-## הרצת ממשק המשתמש (Streamlit)
-לאחר הרצת המחברת ושמירת הקובץ `book_rating_model.joblib`, ניתן להריץ מקומית:
-```bash
-pip install -r requirements.txt
-streamlit run app.py
+  for col in feature_cols + [target_col]:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+  data = df[feature_cols + [target_col]].dropna().copy()
+  X = data[feature_cols].to_numpy(dtype=float)
+  y = data[target_col].to_numpy(dtype=float)
+
+  X_train, X_test, y_train, y_test = train_test_split(
+      X, y, test_size=0.2, random_state=42
+  )
+
+  # 3-4. Baseline + Loss (MSE)
+  baseline_mean = float(np.mean(y_train))
+  baseline_pred_test = np.full_like(
+      y_test, fill_value=baseline_mean, dtype=float
+  )
+  baseline_mse_test = float(mean_squared_error(y_test, baseline_pred_test))
+
+  # 5. אימון המודל
+  scaler = StandardScaler()
+  X_train_scaled = scaler.fit_transform(X_train)
+  X_test_scaled = scaler.transform(X_test)
+
+  model = LinearRegression()
+  model.fit(X_train_scaled, y_train)
+
+  # 6. בדיקת תוצאות
+  y_pred_test = model.predict(X_test_scaled)
+  model_mse_test = float(mean_squared_error(y_test, y_pred_test))
+
+  return model, scaler, baseline_mse_test, model_mse_test, len(data)
+
+
+# --- ממשק האתר ---
+st.title("📚 חיזוי דירוג ספר באמצעות רגרסיה ליניארית")
+
+st.markdown("""
+### מה המודל חוזה ובאילו נתונים הוא משתמש?
+האתר מפעיל מודל **רגרסיה ליניארית במספר מאפיינים ($D = 3$)** החוזה את **הדירוג הממוצע של ספר (`average_rating`)** מתוך נתוני Goodreads/Kaggle על בסיס שלושה מאפיינים:
+1. **מספר עמודים** (`num_pages`)
+2. **מספר דירוגים בטקסט / ביקורות** (`text_reviews_count`)
+3. **מספר דירוגים כולל** (`ratings_count`)
+""")
+
+with st.spinner("טוען נתונים ומאמן את המודל..."):
+  model, scaler, baseline_mse, model_mse, total_books = load_and_train_model()
+
+st.divider()
+st.subheader("הזיני את פרטי הספר לקבלת חיזוי")
+
+col1, col2, col3 = st.columns(3)
+with col1:
+  num_pages = st.number_input(
+      "מספר עמודים", min_value=1, max_value=10000, value=320, step=10
+  )
+with col2:
+  text_reviews = st.number_input(
+      "דירוגים בטקסט (ביקורות)", min_value=0, max_value=500000, value=120, step=10
+  )
+with col3:
+  ratings_count = st.number_input(
+      "מספר דירוגים כולל", min_value=0, max_value=10000000, value=2500, step=100
+  )
+
+if st.button("חשב דירוג חזוי ✨", type="primary", use_container_width=True):
+  X_input = np.array([[num_pages, text_reviews, ratings_count]], dtype=float)
+  X_input_scaled = scaler.transform(X_input)
+  pred = float(model.predict(X_input_scaled)[0])
+
+  st.success(f"הדירוג החזוי של הספר הוא: **{pred:.2f}** (מתוך 5)")
+
+st.divider()
+with st.expander("📊 מדדי ביצועים והשוואה ל-Baseline"):
+  c1, c2, c3 = st.columns(3)
+  c1.metric("כמות ספרים בדאטה", f"{total_books:,}")
+  c2.metric("Test MSE (המודל שלנו)", f"{model_mse:.5f}")
+  c3.metric("Test MSE (Baseline)", f"{baseline_mse:.5f}")
